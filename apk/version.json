@@ -1,0 +1,6 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1",
+  "apkUrl": "https://raw.githubusercontent.com/Madhan-codar/LEARNING-TUBE/main/apk/LearningTube.apk",
+  "notes": "Hamburger menu with Home and Categories, strict Shorts filtering, autoplay after 2s focus, inline-only playback, self-update from GitHub."
+}

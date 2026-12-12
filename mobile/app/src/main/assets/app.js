@@ -1,15 +1,18 @@
 /* Learning Tube - mobile edition.
    Runs fully on the phone: no PC server needed.
-   - Feeds are fetched by the native bridge (LTBridge) or fetch() in a browser.
-   - Channels, watched/saved and settings live in localStorage. */
+   - Feeds and Shorts checks go through the native bridge (LTBridge)
+   - Channels, watched/saved, settings and caches live in localStorage */
 
 const NATIVE = typeof window.LTBridge !== "undefined";
 const STORAGE_KEY = "learning-tube-v2";
 const FEED_TTL = 20 * 60 * 1000;
+const UPDATE_CHECK_INTERVAL = 12 * 60 * 60 * 1000;
+const VERSION_JSON_URL =
+  "https://raw.githubusercontent.com/Madhan-codar/LEARNING-TUBE/main/apk/version.json";
 const SEED_CHANNELS = window.SEED_CHANNELS || [];
 
 const $ = (selector) => document.querySelector(selector);
-const state = { tab: "mix", view: null };
+const state = { tab: "mix", view: null, category: "all" };
 
 const CATEGORY_LABEL = {
   tech: "Tech",
@@ -19,15 +22,25 @@ const CATEGORY_LABEL = {
   other: "Other",
 };
 
+let activePlayer = null;
+let focusTimer = null;
+let focusTarget = null;
+let observer = null;
+let pendingUpdate = null;
+
 /* ---------- Store ---------- */
 
 function loadStore() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     if (saved && Array.isArray(saved.channels)) {
-      saved.settings = Object.assign({ hideShorts: true, dailyCount: 10 }, saved.settings || {});
+      saved.settings = Object.assign(
+        { dailyCount: 10, hideShorts: true, autoplayOnFocus: true, lastUpdateCheck: 0 },
+        saved.settings || {}
+      );
       saved.watched = saved.watched || [];
       saved.saved = saved.saved || [];
+      saved.shortsCheck = saved.shortsCheck || {};
       saved.channels = saved.channels.filter((channel) => channel && channel.id);
       return saved;
     }
@@ -38,7 +51,8 @@ function loadStore() {
     channels: SEED_CHANNELS.map((channel) => Object.assign({}, channel)),
     watched: [],
     saved: [],
-    settings: { hideShorts: true, dailyCount: 10 },
+    shortsCheck: {},
+    settings: { dailyCount: 10, hideShorts: true, autoplayOnFocus: true, lastUpdateCheck: 0 },
     feedCache: null,
   };
 }
@@ -51,6 +65,10 @@ function saveStore() {
   } catch (error) {
     /* storage full - ignore */
   }
+}
+
+function isShort(video) {
+  return Boolean(store.shortsCheck[video.id]) || Boolean(video.isShort);
 }
 
 /* ---------- Helpers ---------- */
@@ -93,6 +111,12 @@ function openExternal(url) {
   window.open(url, "_blank", "noopener");
 }
 
+function setStatus(message, isError = false) {
+  const element = $("#addStatus");
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+}
+
 /* ---------- Network ---------- */
 
 async function fetchMany(urls) {
@@ -113,6 +137,19 @@ async function fetchMany(urls) {
       return { url, ok: false, error: String(error) };
     }
   }));
+}
+
+function probeShorts(ids) {
+  if (!NATIVE || !window.LTBridge.probeShorts || !ids.length) return {};
+  try {
+    const urls = ids.map((id) => `https://www.youtube.com/shorts/${id}`);
+    const flags = JSON.parse(window.LTBridge.probeShorts(JSON.stringify(urls)));
+    const map = {};
+    ids.forEach((id, index) => { map[id] = Boolean(flags[index]); });
+    return map;
+  } catch (error) {
+    return {};
+  }
 }
 
 async function resolveChannel(input) {
@@ -148,7 +185,7 @@ async function resolveChannel(input) {
   throw new Error("Could not find a channel at that link");
 }
 
-/* ---------- Feed parsing ---------- */
+/* ---------- Feed loading ---------- */
 
 function parseFeed(xmlText, channel) {
   const doc = new DOMParser().parseFromString(xmlText, "text/xml");
@@ -183,7 +220,9 @@ async function loadData(force = false) {
   if (!channels.length) return;
 
   $("#subtitle").textContent = "Loading feeds…";
-  const urls = channels.map((channel) => `https://www.youtube.com/feeds/videos.xml?channel_id=${channel.id}`);
+  const urls = channels.map(
+    (channel) => `https://www.youtube.com/feeds/videos.xml?channel_id=${channel.id}`
+  );
   const results = await fetchMany(urls);
   const videos = [];
   const errors = [];
@@ -200,10 +239,31 @@ async function loadData(force = false) {
   videos.forEach((video) => deduped.set(video.id, video));
   store.feedCache = {
     fetchedAt: Date.now(),
-    videos: Array.from(deduped.values()).sort((a, b) => String(b.published).localeCompare(String(a.published))),
+    videos: Array.from(deduped.values())
+      .sort((a, b) => String(b.published).localeCompare(String(a.published))),
     errors,
   };
   saveStore();
+  probeShortsInBackground(Array.from(deduped.keys()));
+}
+
+async function probeShortsInBackground(ids) {
+  if (!NATIVE) return;
+  const current = new Set(ids);
+  store.shortsCheck = Object.fromEntries(
+    Object.entries(store.shortsCheck).filter(([id]) => current.has(id))
+  );
+  const unchecked = ids.filter((id) => !(id in store.shortsCheck)).slice(0, 400);
+  const batchSize = 20;
+  for (let index = 0; index < unchecked.length; index += batchSize) {
+    const batch = unchecked.slice(index, index + batchSize);
+    const flags = probeShorts(batch);
+    if (!Object.keys(flags).length) break;
+    Object.assign(store.shortsCheck, flags);
+    saveStore();
+    if (!activePlayer) render();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /* ---------- Daily mix ---------- */
@@ -239,7 +299,9 @@ function shuffle(array, random) {
 function buildMix(videos, watched, dayString) {
   const target = Math.max(3, Math.min(Number(store.settings.dailyCount) || 10, 30));
   const cutoff = Date.now() - 21 * 86400000;
-  const recent = videos.filter((video) => !watched.has(video.id) && new Date(video.published).getTime() >= cutoff);
+  const recent = videos.filter(
+    (video) => !watched.has(video.id) && new Date(video.published).getTime() >= cutoff
+  );
   const pool = recent.length ? recent : videos.filter((video) => !watched.has(video.id));
   if (!pool.length) return [];
 
@@ -251,8 +313,11 @@ function buildMix(videos, watched, dayString) {
   });
   const buckets = {};
   categories.forEach((category) => { buckets[category] = []; });
-  pool.forEach((video) => { (buckets[video.category || "other"] || buckets.other || []).push(video); });
-  categories.forEach((category) => shuffle(buckets[category] || [], random));
+  pool.forEach((video) => {
+    const category = video.category || "other";
+    (buckets[category] || buckets.other).push(video);
+  });
+  categories.forEach((category) => shuffle(buckets[category], random));
 
   const picked = [];
   const usedChannels = new Set();
@@ -260,8 +325,10 @@ function buildMix(videos, watched, dayString) {
   while (picked.length < target) {
     let progressed = false;
     for (const category of categories) {
-      const bucket = buckets[category] || [];
-      let item = bucket.find((video) => !usedChannels.has(video.channelInput) && !usedIds.has(video.id));
+      const bucket = buckets[category];
+      let item = bucket.find(
+        (video) => !usedChannels.has(video.channelInput) && !usedIds.has(video.id)
+      );
       if (!item) item = bucket.find((video) => !usedIds.has(video.id));
       if (!item) continue;
       bucket.splice(bucket.indexOf(item), 1);
@@ -276,12 +343,85 @@ function buildMix(videos, watched, dayString) {
   return picked;
 }
 
+/* ---------- Inline player ---------- */
+
+function stopActivePlayer() {
+  if (!activePlayer) return;
+  activePlayer.iframe.remove();
+  activePlayer.cardElement.classList.remove("playing");
+  activePlayer = null;
+}
+
+function playInline(cardElement) {
+  if (!cardElement) return;
+  if (activePlayer && activePlayer.cardElement === cardElement) return;
+  stopActivePlayer();
+  if (focusTimer) {
+    clearTimeout(focusTimer);
+    focusTimer = null;
+  }
+  const wrapper = cardElement.querySelector(".thumb-wrap");
+  if (!wrapper) return;
+  const iframe = document.createElement("iframe");
+  iframe.src =
+    `https://www.youtube.com/embed/${encodeURIComponent(cardElement.dataset.id)}` +
+    "?autoplay=1&playsinline=1&rel=0";
+  iframe.allow =
+    "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
+  iframe.allowFullscreen = true;
+  wrapper.appendChild(iframe);
+  cardElement.classList.add("playing");
+  activePlayer = { cardElement, iframe };
+}
+
+/* ---------- Autoplay on focus ---------- */
+
+function clearFocusTimer() {
+  if (focusTimer) {
+    clearTimeout(focusTimer);
+    focusTimer = null;
+  }
+  focusTarget = null;
+}
+
+function setupObserver() {
+  if (observer) observer.disconnect();
+  observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      const cardElement = entry.target;
+      if (entry.isIntersecting && entry.intersectionRatio >= 0.7) {
+        if (focusTarget === cardElement) return;
+        clearFocusTimer();
+        focusTarget = cardElement;
+        if (!store.settings.autoplayOnFocus) return;
+        focusTimer = setTimeout(() => {
+          focusTimer = null;
+          if (focusTarget === cardElement && document.body.contains(cardElement)) {
+            playInline(cardElement);
+          }
+        }, 2000);
+      } else if (
+        focusTarget === cardElement &&
+        (!entry.isIntersecting || entry.intersectionRatio < 0.3)
+      ) {
+        clearFocusTimer();
+        if (activePlayer && activePlayer.cardElement === cardElement) stopActivePlayer();
+      }
+    });
+  }, { threshold: [0.3, 0.7] });
+  document.querySelectorAll(".card").forEach((cardElement) => observer.observe(cardElement));
+}
+
 /* ---------- Rendering ---------- */
 
 function visibleVideos() {
   const cache = store.feedCache;
   if (!cache) return [];
-  return cache.videos.filter((video) => !(store.settings.hideShorts && video.isShort));
+  return cache.videos.filter((video) => {
+    if (store.settings.hideShorts && isShort(video)) return false;
+    if (state.category !== "all" && (video.category || "other") !== state.category) return false;
+    return true;
+  });
 }
 
 function currentVideos() {
@@ -298,15 +438,15 @@ function card(video) {
   const category = CATEGORY_LABEL[video.category] || video.category || "Other";
   return `
     <article class="card ${watched ? "watched" : ""}" data-id="${escapeHtml(video.id)}">
-      <div class="thumb-wrap" data-action="open">
+      <div class="thumb-wrap" data-action="play">
         ${video.thumbnail ? `<img loading="lazy" src="${escapeHtml(video.thumbnail)}" alt="">` : ""}
+        <span class="play-hint">&#9654;</span>
         <span class="cat-badge">${escapeHtml(category)}</span>
       </div>
       <div class="card-body">
-        <h2 class="title" data-action="open">${escapeHtml(video.title)}</h2>
+        <h2 class="title" data-action="play">${escapeHtml(video.title)}</h2>
         <p class="meta">${escapeHtml(video.channel)} &middot; ${timeAgo(video.published)}</p>
         <div class="card-actions">
-          ${NATIVE ? "" : `<button data-action="play" title="Play inside Learning Tube">&#9654; Play here</button>`}
           <button data-action="save" class="${saved ? "on" : ""}">${saved ? "&#9733; Saved" : "&#9734; Save"}</button>
           <button data-action="watched" class="${watched ? "on" : ""}">${watched ? "&#10003; Watched" : "Mark watched"}</button>
         </div>
@@ -321,7 +461,8 @@ function render() {
 
   const cache = store.feedCache;
   $("#subtitle").textContent =
-    `${store.channels.length} channel${store.channels.length === 1 ? "" : "s"} · updated ${cache ? formatUpdated(cache.fetchedAt) : "never"}`;
+    `${store.channels.length} channel${store.channels.length === 1 ? "" : "s"} · ` +
+    `updated ${cache ? formatUpdated(cache.fetchedAt) : "never"}`;
 
   const errors = (cache && cache.errors) || [];
   const errorBox = $("#errorBox");
@@ -341,7 +482,21 @@ function render() {
         </li>`).join("")
     : "<li>No channels yet. Add one above.</li>";
 
-  $("#hideShorts").checked = Boolean(store.settings.hideShorts);
+  const all = cache ? cache.videos : [];
+  const counts = { all: all.length };
+  all.forEach((video) => {
+    const category = video.category || "other";
+    counts[category] = (counts[category] || 0) + 1;
+  });
+  document.querySelectorAll("[data-count]").forEach((element) => {
+    element.textContent = counts[element.dataset.count] || 0;
+  });
+  document.querySelectorAll(".category-item").forEach((element) => {
+    element.classList.toggle("active", element.dataset.category === state.category);
+  });
+
+  $("#autoplayToggle").checked = Boolean(store.settings.autoplayOnFocus);
+  $("#hideShortsToggle").checked = Boolean(store.settings.hideShorts);
   $("#dailyCount").value = store.settings.dailyCount;
 
   const list = currentVideos();
@@ -352,23 +507,103 @@ function render() {
   document.querySelectorAll(".thumb-wrap img").forEach((img) => {
     img.addEventListener("error", () => img.remove());
   });
+  setupObserver();
 }
 
-function setStatus(message, isError = false) {
-  const element = $("#addStatus");
+/* ---------- App update ---------- */
+
+function currentVersionName() {
+  try {
+    return NATIVE && window.LTBridge.getVersionName
+      ? String(window.LTBridge.getVersionName())
+      : "web";
+  } catch (error) {
+    return "web";
+  }
+}
+
+function currentVersionCode() {
+  try {
+    return NATIVE && window.LTBridge.getVersionCode
+      ? Number(window.LTBridge.getVersionCode())
+      : 0;
+  } catch (error) {
+    return 0;
+  }
+}
+
+function setUpdateStatus(message, isError = false) {
+  const element = $("#updateStatus");
   element.textContent = message;
   element.classList.toggle("error", isError);
 }
+
+async function checkForUpdates(manual = false) {
+  store.settings.lastUpdateCheck = Date.now();
+  saveStore();
+  setUpdateStatus("Checking GitHub…");
+  try {
+    const [result] = await fetchMany([`${VERSION_JSON_URL}?t=${Date.now()}`]);
+    if (!result || !result.ok) throw new Error("Could not reach GitHub");
+    const info = JSON.parse(result.body);
+    if (Number(info.versionCode) > currentVersionCode()) {
+      pendingUpdate = info;
+      setUpdateStatus(`Update available: v${info.versionName}`);
+      $("#installUpdateBtn").classList.remove("hidden");
+    } else {
+      pendingUpdate = null;
+      setUpdateStatus(`You are up to date (v${currentVersionName()}).`);
+      $("#installUpdateBtn").classList.add("hidden");
+    }
+  } catch (error) {
+    setUpdateStatus(manual ? error.message : "Update check failed (offline?).", true);
+  }
+}
+
+/* ---------- Drawer ---------- */
+
+function openDrawer() {
+  $("#drawer").classList.add("open");
+  $("#drawerOverlay").classList.remove("hidden");
+}
+
+function closeDrawer() {
+  $("#drawer").classList.remove("open");
+  $("#drawerOverlay").classList.add("hidden");
+}
+
+function selectTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll(".tab").forEach((element) => {
+    element.classList.toggle("active", element.dataset.tab === tab);
+  });
+}
+
+$("#menuBtn").addEventListener("click", openDrawer);
+$("#drawerOverlay").addEventListener("click", closeDrawer);
+
+document.querySelectorAll(".drawer-item[data-category]").forEach((button) => {
+  button.addEventListener("click", () => {
+    state.category = button.dataset.category;
+    selectTab("latest");
+    render();
+    closeDrawer();
+  });
+});
+
+document.querySelector(".drawer-item[data-nav='home']").addEventListener("click", () => {
+  state.category = "all";
+  selectTab("mix");
+  render();
+  closeDrawer();
+});
 
 /* ---------- Events ---------- */
 
 $("#tabs").addEventListener("click", (event) => {
   const tab = event.target.closest(".tab");
   if (!tab) return;
-  state.tab = tab.dataset.tab;
-  document.querySelectorAll(".tab").forEach((element) => {
-    element.classList.toggle("active", element === tab);
-  });
+  selectTab(tab.dataset.tab);
   render();
 });
 
@@ -380,18 +615,8 @@ $("#grid").addEventListener("click", (event) => {
   const id = cardElement.dataset.id;
   const action = target.dataset.action;
 
-  if (action === "open") {
-    openExternal(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`);
-    return;
-  }
   if (action === "play") {
-    const wrapper = cardElement.querySelector(".thumb-wrap");
-    wrapper.innerHTML = `
-      <iframe
-        src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0"
-        title="Video player"
-        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-        allowfullscreen></iframe>`;
+    playInline(cardElement);
     return;
   }
   if (action === "save" || action === "watched") {
@@ -401,7 +626,15 @@ $("#grid").addEventListener("click", (event) => {
     if (index >= 0) list.splice(index, 1);
     else list.push(id);
     saveStore();
-    render();
+    const watched = store.watched.includes(id);
+    const saved = store.saved.includes(id);
+    const saveBtn = cardElement.querySelector("[data-action='save']");
+    const watchedBtn = cardElement.querySelector("[data-action='watched']");
+    saveBtn.textContent = saved ? "★ Saved" : "☆ Save";
+    saveBtn.classList.toggle("on", saved);
+    watchedBtn.textContent = watched ? "✓ Watched" : "Mark watched";
+    watchedBtn.classList.toggle("on", watched);
+    cardElement.classList.toggle("watched", watched);
   }
 });
 
@@ -450,13 +683,21 @@ $("#channelList").addEventListener("click", (event) => {
   const channelInput = button.dataset.input;
   store.channels = store.channels.filter((channel) => channel.id !== channelId);
   if (store.feedCache) {
-    store.feedCache.videos = store.feedCache.videos.filter((video) => video.channelInput !== channelInput);
+    store.feedCache.videos = store.feedCache.videos.filter(
+      (video) => video.channelInput !== channelInput
+    );
   }
   saveStore();
   render();
 });
 
-$("#hideShorts").addEventListener("change", (event) => {
+$("#autoplayToggle").addEventListener("change", (event) => {
+  store.settings.autoplayOnFocus = event.target.checked;
+  saveStore();
+  if (!event.target.checked) stopActivePlayer();
+});
+
+$("#hideShortsToggle").addEventListener("change", (event) => {
   store.settings.hideShorts = event.target.checked;
   saveStore();
   render();
@@ -472,6 +713,7 @@ $("#refreshBtn").addEventListener("click", async () => {
   const button = $("#refreshBtn");
   button.disabled = true;
   try {
+    stopActivePlayer();
     await loadData(true);
     render();
   } catch (error) {
@@ -481,7 +723,23 @@ $("#refreshBtn").addEventListener("click", async () => {
   }
 });
 
+$("#checkUpdateBtn").addEventListener("click", () => checkForUpdates(true));
+
+$("#installUpdateBtn").addEventListener("click", () => {
+  if (!pendingUpdate) return;
+  if (NATIVE && window.LTBridge.downloadAndInstall) {
+    setUpdateStatus("Downloading update… the install prompt will appear.");
+    window.LTBridge.downloadAndInstall(pendingUpdate.apkUrl);
+  } else {
+    setUpdateStatus("Updates only work in the Android app.", true);
+  }
+});
+
 /* ---------- Boot ---------- */
 
+$("#versionLabel").textContent = currentVersionName();
 render();
 loadData().then(render).catch((error) => setStatus(error.message, true));
+if (Date.now() - (store.settings.lastUpdateCheck || 0) > UPDATE_CHECK_INTERVAL) {
+  checkForUpdates(false);
+}

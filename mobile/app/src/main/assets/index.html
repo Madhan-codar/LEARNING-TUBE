@@ -9,16 +9,19 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="logo">LT</span>
-      <div>
-        <h1>Learning Tube</h1>
-        <p id="subtitle" class="subtitle">Only the channels you trust.</p>
+    <div class="topbar-left">
+      <button id="menuBtn" class="icon-btn" title="Menu" aria-label="Menu">&#9776;</button>
+      <div class="brand">
+        <span class="logo">LT</span>
+        <div>
+          <h1>Learning Tube</h1>
+          <p id="subtitle" class="subtitle">Only the channels you trust.</p>
+        </div>
       </div>
     </div>
     <div class="top-actions">
       <button id="refreshBtn" class="icon-btn" title="Refresh feeds" aria-label="Refresh feeds">&#8635;</button>
-      <button id="channelsBtn" class="icon-btn" title="Channels &amp; settings" aria-label="Channels and settings">&#9881;</button>
+      <button id="channelsBtn" class="icon-btn" title="Channels" aria-label="Channels">&#9881;</button>
     </div>
   </header>
 
@@ -42,16 +45,6 @@
     </div>
     <p id="addStatus" class="status"></p>
     <ul id="channelList" class="channel-list"></ul>
-    <div class="settings-row">
-      <label class="setting">
-        <input type="checkbox" id="hideShorts">
-        <span>Hide Shorts</span>
-      </label>
-      <label class="setting">
-        <span>Daily mix size</span>
-        <input type="number" id="dailyCount" min="3" max="30">
-      </label>
-    </div>
   </section>
 
   <main>
@@ -59,6 +52,46 @@
     <div id="grid" class="grid"></div>
     <p id="emptyState" class="empty hidden">Nothing here yet.</p>
   </main>
+
+  <div id="drawerOverlay" class="drawer-overlay hidden"></div>
+  <aside id="drawer" class="drawer" aria-label="Menu">
+    <div class="drawer-head">
+      <span class="logo">LT</span>
+      <div>
+        <h2>Learning Tube</h2>
+        <p class="subtitle">v<span id="versionLabel">…</span></p>
+      </div>
+    </div>
+
+    <button class="drawer-item" data-nav="home">&#127968; Home</button>
+
+    <div class="drawer-section-title">Categories</div>
+    <button class="drawer-item category-item" data-category="all">All <span class="count" data-count="all"></span></button>
+    <button class="drawer-item category-item" data-category="tech">Tech <span class="count" data-count="tech"></span></button>
+    <button class="drawer-item category-item" data-category="money">Money <span class="count" data-count="money"></span></button>
+    <button class="drawer-item category-item" data-category="automation">Automation <span class="count" data-count="automation"></span></button>
+    <button class="drawer-item category-item" data-category="ai">AI <span class="count" data-count="ai"></span></button>
+    <button class="drawer-item category-item" data-category="other">Other <span class="count" data-count="other"></span></button>
+
+    <div class="drawer-section-title">Settings</div>
+    <label class="drawer-toggle">
+      <input type="checkbox" id="autoplayToggle">
+      <span>Autoplay after 2s focus</span>
+    </label>
+    <label class="drawer-toggle">
+      <input type="checkbox" id="hideShortsToggle">
+      <span>Hide Shorts</span>
+    </label>
+    <label class="drawer-setting">
+      <span>Daily mix size</span>
+      <input type="number" id="dailyCount" min="3" max="30">
+    </label>
+
+    <div class="drawer-section-title">App update</div>
+    <p id="updateStatus" class="status">Not checked yet.</p>
+    <button id="checkUpdateBtn" class="primary-btn">Check for updates</button>
+    <button id="installUpdateBtn" class="primary-btn hidden">Update now</button>
+  </aside>
 
   <script src="channels.js"></script>
   <script src="app.js"></script>

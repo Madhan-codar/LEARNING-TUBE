@@ -3,18 +3,25 @@ package com.madhan.learningtube;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -25,6 +32,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public class MainActivity extends Activity {
+    private static final String DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+
     private WebView webView;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -39,6 +50,7 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUserAgentString(
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36");
@@ -60,6 +72,13 @@ public class MainActivity extends Activity {
             }
         });
         webView.loadUrl("file:///android_asset/index.html");
+    }
+
+    @Override
+    protected void onPause() {
+        // Intentionally NOT pausing the WebView so media keeps playing in the
+        // background. Android may still stop it after a while on low memory.
+        super.onPause();
     }
 
     @Override
@@ -88,6 +107,121 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
                 // malformed url or no handler
             }
+        }
+
+        @JavascriptInterface
+        public String getVersionName() {
+            try {
+                return packageInfo().versionName;
+            } catch (Exception error) {
+                return "?";
+            }
+        }
+
+        @JavascriptInterface
+        public int getVersionCode() {
+            try {
+                PackageInfo info = packageInfo();
+                if (Build.VERSION.SDK_INT >= 28) {
+                    return (int) info.getLongVersionCode();
+                }
+                //noinspection deprecation
+                return info.versionCode;
+            } catch (Exception error) {
+                return 0;
+            }
+        }
+
+        private PackageInfo packageInfo() throws Exception {
+            return activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
+        }
+
+        /** For each /shorts/<id> URL: true when it is a real Short, false otherwise. */
+        @JavascriptInterface
+        public String probeShorts(String urlsJson) {
+            JSONArray results = new JSONArray();
+            ExecutorService pool = Executors.newFixedThreadPool(6);
+            try {
+                JSONArray urls = new JSONArray(urlsJson);
+                List<Future<Boolean>> futures = new ArrayList<>();
+                for (int i = 0; i < urls.length(); i++) {
+                    final String url = urls.getString(i);
+                    futures.add(pool.submit(() -> isShortUrl(url)));
+                }
+                for (Future<Boolean> future : futures) {
+                    try {
+                        results.put(future.get());
+                    } catch (Exception error) {
+                        results.put(false);
+                    }
+                }
+            } catch (Exception error) {
+                // return whatever was collected
+            } finally {
+                pool.shutdown();
+            }
+            return results.toString();
+        }
+
+        private static boolean isShortUrl(String url) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(url).openConnection();
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("User-Agent", DESKTOP_UA);
+                connection.setRequestProperty("Cookie", "CONSENT=YES+1");
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+                int code = connection.getResponseCode();
+                // Real Shorts stay on /shorts (200); normal videos redirect to /watch.
+                return code == 200;
+            } catch (Exception error) {
+                return false;
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+        }
+
+        /** Downloads the APK and opens the system installer. Runs in the background. */
+        @JavascriptInterface
+        public void downloadAndInstall(String apkUrl) {
+            new Thread(() -> {
+                try {
+                    File apk = new File(activity.getCacheDir(), "update.apk");
+                    HttpURLConnection connection = (HttpURLConnection) new URL(apkUrl).openConnection();
+                    connection.setRequestProperty("User-Agent", DESKTOP_UA);
+                    connection.setConnectTimeout(20000);
+                    connection.setReadTimeout(60000);
+                    try (InputStream input = connection.getInputStream();
+                         FileOutputStream output = new FileOutputStream(apk)) {
+                        byte[] buffer = new byte[8192];
+                        int read;
+                        while ((read = input.read(buffer)) != -1) {
+                            output.write(buffer, 0, read);
+                        }
+                    }
+                    Uri uri = FileProvider.getUriForFile(
+                            activity, activity.getPackageName() + ".fileprovider", apk);
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(uri, "application/vnd.android.package-archive");
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.runOnUiThread(() -> {
+                        try {
+                            activity.startActivity(intent);
+                        } catch (Exception error) {
+                            toast("Could not open installer: " + error.getMessage());
+                        }
+                    });
+                } catch (Exception error) {
+                    activity.runOnUiThread(() -> toast("Update failed: " + error.getMessage()));
+                }
+            }).start();
+        }
+
+        private void toast(String message) {
+            Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
         }
 
         @JavascriptInterface
@@ -131,10 +265,7 @@ public class MainActivity extends Activity {
             try {
                 result.put("url", url);
                 connection = (HttpURLConnection) new URL(url).openConnection();
-                connection.setRequestProperty(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36");
+                connection.setRequestProperty("User-Agent", DESKTOP_UA);
                 connection.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
                 connection.setRequestProperty("Cookie", "CONSENT=YES+1");
                 connection.setConnectTimeout(15000);

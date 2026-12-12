@@ -85,7 +85,18 @@ Every day the app:
 
 The `mobile/` folder contains an Android app that runs Learning Tube **fully on
 your phone** - no PC server needed. It fetches the feeds itself and keeps your
-channels, watched/saved lists and settings on the device.
+channels, watched/saved lists, settings and caches on the device.
+
+- **Hamburger menu** with Home, Categories (Tech/Money/Automation/AI/Other) and settings
+- **Strict Shorts filter** - every video is checked via its `/shorts/` URL, so
+  Shorts are really hidden, not guessed from titles
+- **Autoplay after 2s focus** - stop scrolling on a video for 2 seconds and it
+  starts playing inline (toggle in the menu)
+- **Plays only inside the app** - clicking a card never leaves for YouTube
+- **Best-effort background audio** - playback is not paused when you leave the app,
+  though Android may stop it under memory pressure
+- **Self-update** - checks `apk/version.json` on GitHub and can download + install
+  the newer APK from the app itself (Android shows the install prompt)
 
 **Download:** [`apk/LearningTube.apk`](apk/LearningTube.apk)
 
@@ -96,6 +107,12 @@ channels, watched/saved lists and settings on the device.
 3. Install and open it.
 
 The APK is a debug build signed with a debug key - fine for personal use.
+Self-updates only work between APKs signed with the same key, so keep building
+on this PC (or keep the debug keystore around) if you rely on in-app updates.
+
+**Publishing an update:** bump `versionCode`/`versionName` in
+`mobile/app/build.gradle.kts`, rebuild, replace `apk/LearningTube.apk` and update
+`apk/version.json` - installed apps will offer the update.
 
 **Build it yourself:**
 
