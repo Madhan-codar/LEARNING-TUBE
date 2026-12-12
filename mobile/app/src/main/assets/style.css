@@ -398,3 +398,101 @@ main { padding: 12px 16px 60px; }
   .tabs { padding: 10px 12px 2px; }
   .panel { margin: 10px 12px; }
 }
+
+/* ---------- v1.3 additions ---------- */
+
+.topbar { padding-top: 16px; }
+
+.filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0 4px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--accent-2);
+}
+
+.filter-clear {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.duration-bar {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 8px 0 4px;
+}
+
+.duration-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.duration-pill.active {
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+  color: #06232a;
+  font-weight: 600;
+}
+
+.duration-pill .count { opacity: 0.7; margin-left: 2px; }
+
+.pull-indicator {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-70px);
+  z-index: 25;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  transition: transform 0.15s ease;
+}
+
+.pull-indicator.visible { transform: translateX(-50%) translateY(0); }
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 50;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: #1f242c;
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  max-width: 88vw;
+  text-align: center;
+}
+
+.taste-summary {
+  margin: 4px 12px 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.category-list { display: flex; flex-direction: column; }
+
+.card-actions .love-btn.on { border-color: var(--accent); color: var(--accent); }

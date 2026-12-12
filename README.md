@@ -87,14 +87,19 @@ The `mobile/` folder contains an Android app that runs Learning Tube **fully on
 your phone** - no PC server needed. It fetches the feeds itself and keeps your
 channels, watched/saved lists, settings and caches on the device.
 
-- **Hamburger menu** with Home, Categories (Tech/Money/Automation/AI/Other) and settings
+- **Hamburger menu** with Home, Categories (drill-down with counts) and settings
 - **Strict Shorts filter** - every video is checked via its `/shorts/` URL, so
   Shorts are really hidden, not guessed from titles
+- **Duration tab** - buckets at 1, 3, 5, 10, 15, 30 min, 1 hour and > 1 hour
+  (durations are fetched in the background and cached)
 - **Autoplay after 2s focus** - stop scrolling on a video for 2 seconds and it
   starts playing inline (toggle in the menu)
 - **Plays only inside the app** - clicking a card never leaves for YouTube
-- **Best-effort background audio** - playback is not paused when you leave the app,
-  though Android may stop it under memory pressure
+- **Background playback** - a media foreground service keeps audio playing
+  when you leave the app, like a browser tab
+- **Hearts + a mix that learns** - loved videos and time watched per category
+  re-weight tomorrow's mix automatically
+- **Pull to refresh** - refreshes feeds and reshuffles the mix
 - **Self-update** - checks `apk/version.json` on GitHub and can download + install
   the newer APK from the app itself (Android shows the install prompt)
 

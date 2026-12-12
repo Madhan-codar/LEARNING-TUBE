@@ -28,7 +28,8 @@
   <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="mix">Today's Mix</button>
     <button class="tab" data-tab="latest">Latest</button>
-    <button class="tab" data-tab="saved">Saved</button>
+    <button class="tab" data-tab="duration">Duration</button>
+    <button class="tab" data-tab="loved">Loved</button>
   </nav>
 
   <section id="channelsPanel" class="panel hidden">
@@ -37,8 +38,12 @@
       <select id="categorySelect">
         <option value="tech">Tech</option>
         <option value="money">Money</option>
-        <option value="automation">Automation</option>
+        <option value="business">Business</option>
         <option value="ai">AI</option>
+        <option value="automation">Automation</option>
+        <option value="communication">Communication</option>
+        <option value="books">Books</option>
+        <option value="software">Software</option>
         <option value="other">Other</option>
       </select>
       <button id="addChannelBtn" class="primary-btn">Add</button>
@@ -48,10 +53,18 @@
   </section>
 
   <main>
+    <div id="pullIndicator" class="pull-indicator">Pull down to refresh</div>
+    <div id="filterBar" class="filter-bar hidden">
+      <span id="filterLabel"></span>
+      <button id="filterClear" class="filter-clear" aria-label="Clear filter">&#10005;</button>
+    </div>
+    <div id="durationBar" class="duration-bar hidden"></div>
     <div id="errorBox" class="error-box hidden"></div>
     <div id="grid" class="grid"></div>
     <p id="emptyState" class="empty hidden">Nothing here yet.</p>
   </main>
+
+  <div id="toast" class="toast hidden"></div>
 
   <div id="drawerOverlay" class="drawer-overlay hidden"></div>
   <aside id="drawer" class="drawer" aria-label="Menu">
@@ -66,12 +79,10 @@
     <button class="drawer-item" data-nav="home">&#127968; Home</button>
 
     <div class="drawer-section-title">Categories</div>
-    <button class="drawer-item category-item" data-category="all">All <span class="count" data-count="all"></span></button>
-    <button class="drawer-item category-item" data-category="tech">Tech <span class="count" data-count="tech"></span></button>
-    <button class="drawer-item category-item" data-category="money">Money <span class="count" data-count="money"></span></button>
-    <button class="drawer-item category-item" data-category="automation">Automation <span class="count" data-count="automation"></span></button>
-    <button class="drawer-item category-item" data-category="ai">AI <span class="count" data-count="ai"></span></button>
-    <button class="drawer-item category-item" data-category="other">Other <span class="count" data-count="other"></span></button>
+    <div id="categoryList" class="category-list"></div>
+
+    <div class="drawer-section-title">Your taste</div>
+    <p id="tasteSummary" class="taste-summary">Watch a few videos to build this.</p>
 
     <div class="drawer-section-title">Settings</div>
     <label class="drawer-toggle">

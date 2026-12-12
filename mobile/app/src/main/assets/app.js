@@ -1,7 +1,7 @@
 /* Learning Tube - mobile edition.
    Runs fully on the phone: no PC server needed.
-   - Feeds and Shorts checks go through the native bridge (LTBridge)
-   - Channels, watched/saved, settings and caches live in localStorage */
+   - Feeds, Shorts checks and durations go through the native bridge (LTBridge)
+   - Channels, loved videos, durations, watch time and caches live in localStorage */
 
 const NATIVE = typeof window.LTBridge !== "undefined";
 const STORAGE_KEY = "learning-tube-v2";
@@ -12,21 +12,39 @@ const VERSION_JSON_URL =
 const SEED_CHANNELS = window.SEED_CHANNELS || [];
 
 const $ = (selector) => document.querySelector(selector);
-const state = { tab: "mix", view: null, category: "all" };
+const state = { tab: "mix", view: null, category: "all", durationBucket: null };
 
 const CATEGORY_LABEL = {
   tech: "Tech",
   money: "Money",
-  automation: "Automation",
+  business: "Business",
   ai: "AI",
+  automation: "Automation",
+  communication: "Communication",
+  books: "Books",
+  software: "Software",
   other: "Other",
 };
+
+const DURATION_BUCKETS = [
+  { key: "1", label: "≤ 1 min", max: 60 },
+  { key: "3", label: "≤ 3 min", max: 180 },
+  { key: "5", label: "≤ 5 min", max: 300 },
+  { key: "10", label: "≤ 10 min", max: 600 },
+  { key: "15", label: "≤ 15 min", max: 900 },
+  { key: "30", label: "≤ 30 min", max: 1800 },
+  { key: "60", label: "≤ 1 hour", max: 3600 },
+  { key: "long", label: "> 1 hour", max: Infinity },
+];
 
 let activePlayer = null;
 let focusTimer = null;
 let focusTarget = null;
 let observer = null;
 let pendingUpdate = null;
+let watchInterval = null;
+let toastTimer = null;
+let pullStartY = null;
 
 /* ---------- Store ---------- */
 
@@ -35,12 +53,15 @@ function loadStore() {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     if (saved && Array.isArray(saved.channels)) {
       saved.settings = Object.assign(
-        { dailyCount: 10, hideShorts: true, autoplayOnFocus: true, lastUpdateCheck: 0 },
+        { dailyCount: 10, hideShorts: true, autoplayOnFocus: true, lastUpdateCheck: 0, mixSalt: 0 },
         saved.settings || {}
       );
       saved.watched = saved.watched || [];
-      saved.saved = saved.saved || [];
+      saved.loved = saved.loved || saved.saved || [];
+      delete saved.saved;
       saved.shortsCheck = saved.shortsCheck || {};
+      saved.durations = saved.durations || {};
+      saved.watchTime = saved.watchTime || {};
       saved.channels = saved.channels.filter((channel) => channel && channel.id);
       return saved;
     }
@@ -50,9 +71,17 @@ function loadStore() {
   return {
     channels: SEED_CHANNELS.map((channel) => Object.assign({}, channel)),
     watched: [],
-    saved: [],
+    loved: [],
     shortsCheck: {},
-    settings: { dailyCount: 10, hideShorts: true, autoplayOnFocus: true, lastUpdateCheck: 0 },
+    durations: {},
+    watchTime: {},
+    settings: {
+      dailyCount: 10,
+      hideShorts: true,
+      autoplayOnFocus: true,
+      lastUpdateCheck: 0,
+      mixSalt: 0,
+    },
     feedCache: null,
   };
 }
@@ -103,18 +132,32 @@ function formatUpdated(epochMs) {
   return `${Math.floor(secs / 86400)}d ago`;
 }
 
-function openExternal(url) {
-  if (NATIVE && window.LTBridge.openUrl) {
-    window.LTBridge.openUrl(url);
-    return;
-  }
-  window.open(url, "_blank", "noopener");
+function formatDuration(seconds) {
+  const total = Math.round(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m`;
+  return `${total}s`;
+}
+
+function showToast(message) {
+  const element = $("#toast");
+  element.textContent = message;
+  element.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => element.classList.add("hidden"), 2600);
 }
 
 function setStatus(message, isError = false) {
   const element = $("#addStatus");
   element.textContent = message;
   element.classList.toggle("error", isError);
+}
+
+function bucketFor(seconds) {
+  return DURATION_BUCKETS.find((bucket) => seconds <= bucket.max)
+    || DURATION_BUCKETS[DURATION_BUCKETS.length - 1];
 }
 
 /* ---------- Network ---------- */
@@ -146,6 +189,18 @@ function probeShorts(ids) {
     const flags = JSON.parse(window.LTBridge.probeShorts(JSON.stringify(urls)));
     const map = {};
     ids.forEach((id, index) => { map[id] = Boolean(flags[index]); });
+    return map;
+  } catch (error) {
+    return {};
+  }
+}
+
+function probeDurations(ids) {
+  if (!NATIVE || !window.LTBridge.fetchDurations || !ids.length) return {};
+  try {
+    const seconds = JSON.parse(window.LTBridge.fetchDurations(JSON.stringify(ids)));
+    const map = {};
+    ids.forEach((id, index) => { map[id] = Number(seconds[index]) || 0; });
     return map;
   } catch (error) {
     return {};
@@ -244,7 +299,7 @@ async function loadData(force = false) {
     errors,
   };
   saveStore();
-  probeShortsInBackground(Array.from(deduped.keys()));
+  probeShortsInBackground(Array.from(deduped.keys())).then(fetchDurationsInBackground);
 }
 
 async function probeShortsInBackground(ids) {
@@ -262,6 +317,26 @@ async function probeShortsInBackground(ids) {
     Object.assign(store.shortsCheck, flags);
     saveStore();
     if (!activePlayer) render();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function fetchDurationsInBackground() {
+  if (!NATIVE) return;
+  const cache = store.feedCache;
+  if (!cache) return;
+  const ids = cache.videos
+    .map((video) => video.id)
+    .filter((id) => !(id in store.durations))
+    .slice(0, 400);
+  const batchSize = 20;
+  for (let index = 0; index < ids.length; index += batchSize) {
+    const batch = ids.slice(index, index + batchSize);
+    const durations = probeDurations(batch);
+    if (!Object.keys(durations).length) break;
+    Object.assign(store.durations, durations);
+    saveStore();
+    if (!activePlayer && state.tab === "duration") render();
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -296,6 +371,26 @@ function shuffle(array, random) {
   return array;
 }
 
+function categoryWeights() {
+  const hearts = {};
+  const cache = store.feedCache;
+  if (cache) {
+    cache.videos.forEach((video) => {
+      if (store.loved.includes(video.id)) {
+        const category = video.category || "other";
+        hearts[category] = (hearts[category] || 0) + 1;
+      }
+    });
+  }
+  const weights = {};
+  const categories = new Set([...Object.keys(hearts), ...Object.keys(store.watchTime)]);
+  categories.forEach((category) => {
+    const minutes = (store.watchTime[category] || 0) / 60;
+    weights[category] = 1 + (hearts[category] || 0) * 2 + Math.min(6, minutes / 10);
+  });
+  return weights;
+}
+
 function buildMix(videos, watched, dayString) {
   const target = Math.max(3, Math.min(Number(store.settings.dailyCount) || 10, 30));
   const cutoff = Date.now() - 21 * 86400000;
@@ -306,50 +401,77 @@ function buildMix(videos, watched, dayString) {
   if (!pool.length) return [];
 
   const random = mulberry32(hashString(dayString));
-  const categories = shuffle(["tech", "money", "automation", "ai", "other"], random);
-  pool.forEach((video) => {
-    const category = video.category || "other";
-    if (!categories.includes(category)) categories.push(category);
-  });
+  const weights = categoryWeights();
+  const categories = new Set(["tech", "money", "business", "ai", "automation",
+    "communication", "books", "software", "other"]);
+  pool.forEach((video) => categories.add(video.category || "other"));
   const buckets = {};
   categories.forEach((category) => { buckets[category] = []; });
-  pool.forEach((video) => {
-    const category = video.category || "other";
-    (buckets[category] || buckets.other).push(video);
-  });
+  pool.forEach((video) => { buckets[video.category || "other"].push(video); });
   categories.forEach((category) => shuffle(buckets[category], random));
 
   const picked = [];
   const usedChannels = new Set();
   const usedIds = new Set();
+  const perCategory = {};
+  const categoryCap = Math.max(2, Math.ceil(target / 3));
   while (picked.length < target) {
-    let progressed = false;
-    for (const category of categories) {
-      const bucket = buckets[category];
-      let item = bucket.find(
-        (video) => !usedChannels.has(video.channelInput) && !usedIds.has(video.id)
-      );
-      if (!item) item = bucket.find((video) => !usedIds.has(video.id));
-      if (!item) continue;
-      bucket.splice(bucket.indexOf(item), 1);
-      picked.push(item);
-      usedIds.add(item.id);
-      usedChannels.add(item.channelInput);
-      progressed = true;
-      if (picked.length >= target) break;
+    const candidates = Array.from(categories).filter(
+      (category) => (perCategory[category] || 0) < categoryCap
+        && buckets[category].some((video) => !usedIds.has(video.id))
+    );
+    if (!candidates.length) break;
+    const totalWeight = candidates.reduce(
+      (sum, category) => sum + Math.max(1, weights[category] || 1), 0
+    );
+    let roll = random() * totalWeight;
+    let chosen = candidates[candidates.length - 1];
+    for (const category of candidates) {
+      roll -= Math.max(1, weights[category] || 1);
+      if (roll <= 0) { chosen = category; break; }
     }
-    if (!progressed) break;
+    const bucket = buckets[chosen];
+    let item = bucket.find(
+      (video) => !usedChannels.has(video.channelInput) && !usedIds.has(video.id)
+    );
+    if (!item) item = bucket.find((video) => !usedIds.has(video.id));
+    if (!item) break;
+    bucket.splice(bucket.indexOf(item), 1);
+    picked.push(item);
+    usedIds.add(item.id);
+    usedChannels.add(item.channelInput);
+    perCategory[chosen] = (perCategory[chosen] || 0) + 1;
   }
   return picked;
 }
 
 /* ---------- Inline player ---------- */
 
+function stopWatchTracking() {
+  if (watchInterval) {
+    clearInterval(watchInterval);
+    watchInterval = null;
+  }
+}
+
+function startWatchTracking(video) {
+  stopWatchTracking();
+  const category = video.category || "other";
+  watchInterval = setInterval(() => {
+    store.watchTime[category] = (store.watchTime[category] || 0) + 10;
+    saveStore();
+  }, 10000);
+}
+
 function stopActivePlayer() {
   if (!activePlayer) return;
   activePlayer.iframe.remove();
   activePlayer.cardElement.classList.remove("playing");
   activePlayer = null;
+  stopWatchTracking();
+  if (NATIVE && window.LTBridge.stopPlaybackService) {
+    window.LTBridge.stopPlaybackService();
+  }
 }
 
 function playInline(cardElement) {
@@ -362,6 +484,7 @@ function playInline(cardElement) {
   }
   const wrapper = cardElement.querySelector(".thumb-wrap");
   if (!wrapper) return;
+  const video = findVideo(cardElement.dataset.id);
   const iframe = document.createElement("iframe");
   iframe.src =
     `https://www.youtube.com/embed/${encodeURIComponent(cardElement.dataset.id)}` +
@@ -372,7 +495,16 @@ function playInline(cardElement) {
   iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
   wrapper.appendChild(iframe);
   cardElement.classList.add("playing");
-  activePlayer = { cardElement, iframe };
+  activePlayer = { cardElement, iframe, video };
+  if (video) startWatchTracking(video);
+  if (NATIVE && window.LTBridge.startPlaybackService) {
+    window.LTBridge.startPlaybackService();
+  }
+}
+
+function findVideo(id) {
+  if (!state.view) return null;
+  return [...state.view.videos, ...state.view.mix].find((video) => video.id === id) || null;
 }
 
 /* ---------- Autoplay on focus ---------- */
@@ -429,36 +561,108 @@ function currentVideos() {
   const view = state.view;
   if (!view) return [];
   if (state.tab === "mix") return view.mix;
-  if (state.tab === "saved") return view.videos.filter((video) => view.saved.includes(video.id));
+  if (state.tab === "loved") {
+    return view.videos.filter((video) => store.loved.includes(video.id));
+  }
+  if (state.tab === "duration") {
+    const known = view.videos.filter((video) => (store.durations[video.id] || 0) > 0);
+    if (!state.durationBucket) {
+      return known.slice().sort((a, b) => store.durations[a.id] - store.durations[b.id]);
+    }
+    return known.filter(
+      (video) => bucketFor(store.durations[video.id]).key === state.durationBucket
+    );
+  }
   return view.videos;
 }
 
 function card(video) {
   const watched = state.view.watched.includes(video.id);
-  const saved = state.view.saved.includes(video.id);
+  const loved = store.loved.includes(video.id);
   const category = CATEGORY_LABEL[video.category] || video.category || "Other";
+  const duration = store.durations[video.id];
   return `
     <article class="card ${watched ? "watched" : ""}" data-id="${escapeHtml(video.id)}">
       <div class="thumb-wrap" data-action="play">
         ${video.thumbnail ? `<img loading="lazy" src="${escapeHtml(video.thumbnail)}" alt="">` : ""}
         <span class="play-hint">&#9654;</span>
-        <span class="cat-badge">${escapeHtml(category)}</span>
+        <span class="cat-badge">${escapeHtml(category)}${duration ? ` · ${formatDuration(duration)}` : ""}</span>
       </div>
       <div class="card-body">
         <h2 class="title" data-action="play">${escapeHtml(video.title)}</h2>
         <p class="meta">${escapeHtml(video.channel)} &middot; ${timeAgo(video.published)}</p>
         <div class="card-actions">
-          <button data-action="save" class="${saved ? "on" : ""}">${saved ? "&#9733; Saved" : "&#9734; Save"}</button>
+          <button data-action="love" class="love-btn ${loved ? "on" : ""}">${loved ? "&#10084; Loved" : "&#9825; Love"}</button>
           <button data-action="watched" class="${watched ? "on" : ""}">${watched ? "&#10003; Watched" : "Mark watched"}</button>
         </div>
       </div>
     </article>`;
 }
 
+function renderCategories() {
+  const counts = {};
+  const cache = store.feedCache;
+  (cache ? cache.videos : []).forEach((video) => {
+    const category = video.category || "other";
+    counts[category] = (counts[category] || 0) + 1;
+  });
+  store.channels.forEach((channel) => {
+    const category = channel.category || "other";
+    counts[category] = counts[category] || 0;
+  });
+
+  const items = [`<button class="drawer-item category-item ${state.category === "all" ? "active" : ""}" data-category="all">All <span class="count">${cache ? cache.videos.length : 0}</span></button>`];
+  Object.keys(counts).sort().forEach((category) => {
+    items.push(`<button class="drawer-item category-item ${state.category === category ? "active" : ""}" data-category="${escapeHtml(category)}">
+      ${escapeHtml(CATEGORY_LABEL[category] || category)} <span class="count">${counts[category]}</span>
+    </button>`);
+  });
+  $("#categoryList").innerHTML = items.join("");
+}
+
+function renderDurationBar() {
+  const bar = $("#durationBar");
+  if (state.tab !== "duration") {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  const videos = state.view ? state.view.videos : [];
+  const counts = {};
+  videos.forEach((video) => {
+    const seconds = store.durations[video.id] || 0;
+    if (seconds > 0) {
+      const key = bucketFor(seconds).key;
+      counts[key] = (counts[key] || 0) + 1;
+    }
+  });
+  const pills = [`<button class="duration-pill ${state.durationBucket === null ? "active" : ""}" data-bucket="">All</button>`];
+  DURATION_BUCKETS.forEach((bucket) => {
+    pills.push(`<button class="duration-pill ${state.durationBucket === bucket.key ? "active" : ""}" data-bucket="${bucket.key}">
+      ${bucket.label} <span class="count">${counts[bucket.key] || 0}</span>
+    </button>`);
+  });
+  bar.innerHTML = pills.join("");
+}
+
+function renderTaste() {
+  const entries = Object.entries(store.watchTime)
+    .filter(([, seconds]) => seconds > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([category, seconds]) => `${CATEGORY_LABEL[category] || category} ${Math.round(seconds / 60)}m`);
+  const hearts = store.loved.length;
+  $("#tasteSummary").textContent = entries.length
+    ? `${entries.join(" · ")}${hearts ? ` · ${hearts} loved` : ""} - your mix favors these.`
+    : "Watch a few videos to build this.";
+}
+
 function render() {
   const videos = visibleVideos();
-  const mix = buildMix(videos, new Set(store.watched), new Date().toISOString().slice(0, 10));
-  state.view = { videos, mix, watched: store.watched, saved: store.saved };
+  const dayString = `${new Date().toISOString().slice(0, 10)}-${store.settings.mixSalt || 0}`;
+  const mix = buildMix(videos, new Set(store.watched), dayString);
+  state.view = { videos, mix, watched: store.watched };
 
   const cache = store.feedCache;
   $("#subtitle").textContent =
@@ -483,18 +687,19 @@ function render() {
         </li>`).join("")
     : "<li>No channels yet. Add one above.</li>";
 
-  const all = cache ? cache.videos : [];
-  const counts = { all: all.length };
-  all.forEach((video) => {
-    const category = video.category || "other";
-    counts[category] = (counts[category] || 0) + 1;
-  });
-  document.querySelectorAll("[data-count]").forEach((element) => {
-    element.textContent = counts[element.dataset.count] || 0;
-  });
-  document.querySelectorAll(".category-item").forEach((element) => {
-    element.classList.toggle("active", element.dataset.category === state.category);
-  });
+  renderCategories();
+  renderDurationBar();
+  renderTaste();
+
+  const filterBar = $("#filterBar");
+  if (state.category === "all") {
+    filterBar.classList.add("hidden");
+  } else {
+    filterBar.classList.remove("hidden");
+    const count = videos.length;
+    $("#filterLabel").textContent =
+      `${CATEGORY_LABEL[state.category] || state.category} · ${count} video${count === 1 ? "" : "s"}`;
+  }
 
   $("#autoplayToggle").checked = Boolean(store.settings.autoplayOnFocus);
   $("#hideShortsToggle").checked = Boolean(store.settings.hideShorts);
@@ -503,7 +708,13 @@ function render() {
   const list = currentVideos();
   $("#grid").innerHTML = list.map(card).join("");
   $("#emptyState").classList.toggle("hidden", list.length > 0);
-  $("#emptyState").textContent = state.tab === "saved" ? "No saved videos yet." : "Nothing here yet.";
+  const emptyMessages = {
+    loved: "Nothing loved yet. Tap ♡ on videos you love.",
+    duration: "Durations are still loading (or none match this bucket).",
+    mix: "Nothing here yet.",
+    latest: "Nothing here yet.",
+  };
+  $("#emptyState").textContent = emptyMessages[state.tab] || "Nothing here yet.";
 
   document.querySelectorAll(".thumb-wrap img").forEach((img) => {
     img.addEventListener("error", () => img.remove());
@@ -580,26 +791,50 @@ function selectTab(tab) {
   });
 }
 
+/* ---------- Refresh ---------- */
+
+async function refreshAll() {
+  store.settings.mixSalt = (store.settings.mixSalt || 0) + 1;
+  saveStore();
+  stopActivePlayer();
+  await loadData(true);
+  render();
+  showToast("Refreshed · new mix for you");
+}
+
+/* ---------- Events ---------- */
+
 $("#menuBtn").addEventListener("click", openDrawer);
 $("#drawerOverlay").addEventListener("click", closeDrawer);
 
-document.querySelectorAll(".drawer-item[data-category]").forEach((button) => {
-  button.addEventListener("click", () => {
-    state.category = button.dataset.category;
-    selectTab("latest");
-    render();
-    closeDrawer();
-  });
-});
-
-document.querySelector(".drawer-item[data-nav='home']").addEventListener("click", () => {
-  state.category = "all";
-  selectTab("mix");
+$("#categoryList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-category]");
+  if (!button) return;
+  state.category = button.dataset.category;
+  selectTab("latest");
   render();
   closeDrawer();
 });
 
-/* ---------- Events ---------- */
+$("#filterClear").addEventListener("click", () => {
+  state.category = "all";
+  render();
+});
+
+$("#durationBar").addEventListener("click", (event) => {
+  const pill = event.target.closest("[data-bucket]");
+  if (!pill) return;
+  state.durationBucket = pill.dataset.bucket || null;
+  render();
+});
+
+$(".drawer-item[data-nav='home']").addEventListener("click", () => {
+  state.category = "all";
+  state.durationBucket = null;
+  selectTab("mix");
+  render();
+  closeDrawer();
+});
 
 $("#tabs").addEventListener("click", (event) => {
   const tab = event.target.closest(".tab");
@@ -620,19 +855,24 @@ $("#grid").addEventListener("click", (event) => {
     playInline(cardElement);
     return;
   }
-  if (action === "save" || action === "watched") {
-    const key = action === "save" ? "saved" : "watched";
+  if (action === "love" || action === "watched") {
+    const key = action === "love" ? "loved" : "watched";
     const list = store[key];
     const index = list.indexOf(id);
     if (index >= 0) list.splice(index, 1);
     else list.push(id);
     saveStore();
+    const video = findVideo(id);
+    if (action === "love") {
+      const category = video ? CATEGORY_LABEL[video.category] || video.category : "this";
+      showToast(index >= 0 ? "Removed from loved" : `❤ Loved - more ${category} in your mix`);
+    }
+    const loved = store.loved.includes(id);
     const watched = store.watched.includes(id);
-    const saved = store.saved.includes(id);
-    const saveBtn = cardElement.querySelector("[data-action='save']");
+    const loveBtn = cardElement.querySelector("[data-action='love']");
     const watchedBtn = cardElement.querySelector("[data-action='watched']");
-    saveBtn.textContent = saved ? "★ Saved" : "☆ Save";
-    saveBtn.classList.toggle("on", saved);
+    loveBtn.textContent = loved ? "♥ Loved" : "♡ Love";
+    loveBtn.classList.toggle("on", loved);
     watchedBtn.textContent = watched ? "✓ Watched" : "Mark watched";
     watchedBtn.classList.toggle("on", watched);
     cardElement.classList.toggle("watched", watched);
@@ -714,9 +954,7 @@ $("#refreshBtn").addEventListener("click", async () => {
   const button = $("#refreshBtn");
   button.disabled = true;
   try {
-    stopActivePlayer();
-    await loadData(true);
-    render();
+    await refreshAll();
   } catch (error) {
     setStatus(error.message, true);
   } finally {
@@ -734,6 +972,30 @@ $("#installUpdateBtn").addEventListener("click", () => {
   } else {
     setUpdateStatus("Updates only work in the Android app.", true);
   }
+});
+
+/* ---------- Pull to refresh ---------- */
+
+document.addEventListener("touchstart", (event) => {
+  pullStartY = window.scrollY <= 0 ? event.touches[0].clientY : null;
+}, { passive: true });
+
+document.addEventListener("touchmove", (event) => {
+  if (pullStartY === null) return;
+  const delta = event.touches[0].clientY - pullStartY;
+  const indicator = $("#pullIndicator");
+  if (delta > 40) {
+    indicator.classList.add("visible");
+    indicator.textContent = delta > 90 ? "Release to refresh" : "Pull down to refresh";
+  }
+}, { passive: true });
+
+document.addEventListener("touchend", () => {
+  const indicator = $("#pullIndicator");
+  const shouldRefresh = indicator.textContent === "Release to refresh";
+  indicator.classList.remove("visible");
+  pullStartY = null;
+  if (shouldRefresh) refreshAll().catch(() => {});
 });
 
 /* ---------- Boot ---------- */

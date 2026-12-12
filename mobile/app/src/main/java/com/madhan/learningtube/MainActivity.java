@@ -1,9 +1,11 @@
 package com.madhan.learningtube;
 
 import android.annotation.SuppressLint;
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -20,6 +22,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
@@ -32,6 +35,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -45,6 +49,7 @@ public class MainActivity extends Activity {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0 Safari/537.36";
     private static final String APP_ORIGIN = "https://appassets.androidplatform.net";
+    private static final String INNERTUBE_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 
     private WebView webView;
 
@@ -54,10 +59,15 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         webView = new WebView(this);
-        setContentView(webView);
+        FrameLayout container = new FrameLayout(this);
+        container.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(container);
 
-        // Draw edge-to-edge and pad the WebView with the real insets, so the
-        // header is never hidden behind the status bar / punch-hole camera.
+        // Draw edge-to-edge and pad the CONTAINER with the real insets. Padding
+        // is applied to a plain ViewGroup because WebView content does not
+        // always respect padding on the WebView itself.
         // (Must run after setContentView: the window's decor doesn't exist before.)
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -75,7 +85,7 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
 
-        webView.setOnApplyWindowInsetsListener((view, insets) -> {
+        container.setOnApplyWindowInsetsListener((view, insets) -> {
             int top;
             int bottom;
             if (Build.VERSION.SDK_INT >= 30) {
@@ -90,6 +100,12 @@ public class MainActivity extends Activity {
             view.setPadding(0, top, 0, bottom);
             return insets;
         });
+
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -243,6 +259,97 @@ public class MainActivity extends Activity {
                 if (connection != null) {
                     connection.disconnect();
                 }
+            }
+        }
+
+        /** Returns the duration in seconds for each video id (0 = unknown). */
+        @JavascriptInterface
+        public String fetchDurations(String idsJson) {
+            JSONArray results = new JSONArray();
+            ExecutorService pool = Executors.newFixedThreadPool(6);
+            try {
+                JSONArray ids = new JSONArray(idsJson);
+                List<Future<Integer>> futures = new ArrayList<>();
+                for (int i = 0; i < ids.length(); i++) {
+                    final String id = ids.getString(i);
+                    futures.add(pool.submit(() -> fetchDuration(id)));
+                }
+                for (Future<Integer> future : futures) {
+                    try {
+                        results.put(future.get());
+                    } catch (Exception error) {
+                        results.put(0);
+                    }
+                }
+            } catch (Exception error) {
+                // return whatever was collected
+            } finally {
+                pool.shutdown();
+            }
+            return results.toString();
+        }
+
+        private static int fetchDuration(String videoId) {
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL("https://www.youtube.com/youtubei/v1/player?key=" + INNERTUBE_KEY);
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setRequestProperty("User-Agent", DESKTOP_UA);
+                connection.setRequestProperty("Cookie", "CONSENT=YES+1");
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(15000);
+                String body = "{\"context\":{\"client\":{\"clientName\":\"WEB\","
+                        + "\"clientVersion\":\"2.20240101.00.00\",\"hl\":\"en\"}},"
+                        + "\"videoId\":\"" + videoId + "\"}";
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(body.getBytes("UTF-8"));
+                }
+                if (connection.getResponseCode() >= 400) {
+                    return 0;
+                }
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                try (InputStream input = connection.getInputStream()) {
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    while ((read = input.read(chunk)) != -1) {
+                        buffer.write(chunk, 0, read);
+                    }
+                }
+                JSONObject data = new JSONObject(buffer.toString("UTF-8"));
+                JSONObject details = data.optJSONObject("videoDetails");
+                return details != null ? details.optInt("lengthSeconds", 0) : 0;
+            } catch (Exception error) {
+                return 0;
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public void startPlaybackService() {
+            try {
+                Intent intent = new Intent(activity, MediaPlaybackService.class);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    activity.startForegroundService(intent);
+                } else {
+                    activity.startService(intent);
+                }
+            } catch (Exception ignored) {
+                // background start restrictions on some Android versions
+            }
+        }
+
+        @JavascriptInterface
+        public void stopPlaybackService() {
+            try {
+                activity.stopService(new Intent(activity, MediaPlaybackService.class));
+            } catch (Exception ignored) {
+                // ignore
             }
         }
 
