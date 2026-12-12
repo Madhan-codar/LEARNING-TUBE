@@ -369,6 +369,7 @@ function playInline(cardElement) {
   iframe.allow =
     "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
   iframe.allowFullscreen = true;
+  iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
   wrapper.appendChild(iframe);
   cardElement.classList.add("playing");
   activePlayer = { cardElement, iframe };
