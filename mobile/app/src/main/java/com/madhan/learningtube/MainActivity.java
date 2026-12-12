@@ -8,10 +8,13 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -50,8 +53,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        webView = new WebView(this);
+        setContentView(webView);
+
         // Draw edge-to-edge and pad the WebView with the real insets, so the
         // header is never hidden behind the status bar / punch-hole camera.
+        // (Must run after setContentView: the window's decor doesn't exist before.)
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             WindowInsetsController controller = getWindow().getInsetsController();
@@ -67,9 +74,6 @@ public class MainActivity extends Activity {
         }
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
-
-        webView = new WebView(this);
-        setContentView(webView);
 
         webView.setOnApplyWindowInsetsListener((view, insets) -> {
             int top;
@@ -102,6 +106,13 @@ public class MainActivity extends Activity {
                 .build();
 
         webView.addJavascriptInterface(new Bridge(this), "LTBridge");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                Log.d("LearningTube", message.message() + " @" + message.sourceId() + ":" + message.lineNumber());
+                return true;
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
