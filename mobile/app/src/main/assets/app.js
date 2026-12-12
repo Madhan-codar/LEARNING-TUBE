@@ -37,6 +37,8 @@ const DURATION_BUCKETS = [
   { key: "long", label: "> 1 hour", max: Infinity },
 ];
 
+const MUSIC_PATTERN = /\b(music|song|songs|lofi|lo-fi|playlist|remix|karaoke|instrumental|beats?|melody|album|mixtape)\b/i;
+
 let activePlayer = null;
 let focusTimer = null;
 let focusTarget = null;
@@ -53,7 +55,7 @@ function loadStore() {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     if (saved && Array.isArray(saved.channels)) {
       saved.settings = Object.assign(
-        { dailyCount: 10, hideShorts: true, autoplayOnFocus: true, lastUpdateCheck: 0, mixSalt: 0 },
+        { dailyCount: 10, hideShorts: true, hideMusic: true, autoplayOnFocus: true, lastUpdateCheck: 0, mixSalt: 0 },
         saved.settings || {}
       );
       saved.watched = saved.watched || [];
@@ -78,6 +80,7 @@ function loadStore() {
     settings: {
       dailyCount: 10,
       hideShorts: true,
+      hideMusic: true,
       autoplayOnFocus: true,
       lastUpdateCheck: 0,
       mixSalt: 0,
@@ -98,6 +101,10 @@ function saveStore() {
 
 function isShort(video) {
   return Boolean(store.shortsCheck[video.id]) || Boolean(video.isShort);
+}
+
+function looksLikeMusic(video) {
+  return MUSIC_PATTERN.test(`${video.title} ${video.channel}`);
 }
 
 /* ---------- Helpers ---------- */
@@ -488,7 +495,8 @@ function playInline(cardElement) {
   const iframe = document.createElement("iframe");
   iframe.src =
     `https://www.youtube.com/embed/${encodeURIComponent(cardElement.dataset.id)}` +
-    "?autoplay=1&playsinline=1&rel=0";
+    "?autoplay=1&playsinline=1&rel=0&enablejsapi=1" +
+    "&origin=https://appassets.androidplatform.net";
   iframe.allow =
     "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
   iframe.allowFullscreen = true;
@@ -498,9 +506,27 @@ function playInline(cardElement) {
   activePlayer = { cardElement, iframe, video };
   if (video) startWatchTracking(video);
   if (NATIVE && window.LTBridge.startPlaybackService) {
-    window.LTBridge.startPlaybackService();
+    window.LTBridge.startPlaybackService(video ? video.title : "Learning Tube");
   }
 }
+
+function sendPlayerCommand(command) {
+  if (!activePlayer || !activePlayer.iframe.contentWindow) return;
+  activePlayer.iframe.contentWindow.postMessage(
+    JSON.stringify({ event: "command", func: command, args: [] }), "*"
+  );
+}
+
+window.LTPlayer = {
+  command: (name) => sendPlayerCommand(name),
+  play: () => sendPlayerCommand("playVideo"),
+  pause: () => sendPlayerCommand("pauseVideo"),
+};
+
+document.addEventListener("visibilitychange", () => {
+  // Keep the audio going when the app goes to the background, like a browser tab.
+  if (document.hidden && activePlayer) sendPlayerCommand("playVideo");
+});
 
 function findVideo(id) {
   if (!state.view) return null;
@@ -552,6 +578,7 @@ function visibleVideos() {
   if (!cache) return [];
   return cache.videos.filter((video) => {
     if (store.settings.hideShorts && isShort(video)) return false;
+    if (store.settings.hideMusic && looksLikeMusic(video)) return false;
     if (state.category !== "all" && (video.category || "other") !== state.category) return false;
     return true;
   });
@@ -639,8 +666,9 @@ function renderDurationBar() {
   });
   const pills = [`<button class="duration-pill ${state.durationBucket === null ? "active" : ""}" data-bucket="">All</button>`];
   DURATION_BUCKETS.forEach((bucket) => {
-    pills.push(`<button class="duration-pill ${state.durationBucket === bucket.key ? "active" : ""}" data-bucket="${bucket.key}">
-      ${bucket.label} <span class="count">${counts[bucket.key] || 0}</span>
+    const count = counts[bucket.key] || 0;
+    pills.push(`<button class="duration-pill ${state.durationBucket === bucket.key ? "active" : ""}" data-bucket="${bucket.key}" ${count ? "" : "disabled"}>
+      ${bucket.label} <span class="count">${count}</span>
     </button>`);
   });
   bar.innerHTML = pills.join("");
@@ -940,6 +968,12 @@ $("#autoplayToggle").addEventListener("change", (event) => {
 
 $("#hideShortsToggle").addEventListener("change", (event) => {
   store.settings.hideShorts = event.target.checked;
+  saveStore();
+  render();
+});
+
+$("#hideMusicToggle").addEventListener("change", (event) => {
+  store.settings.hideMusic = event.target.checked;
   saveStore();
   render();
 });

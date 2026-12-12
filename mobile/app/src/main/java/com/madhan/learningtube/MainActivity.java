@@ -122,6 +122,7 @@ public class MainActivity extends Activity {
                 .build();
 
         webView.addJavascriptInterface(new Bridge(this), "LTBridge");
+        MediaPlaybackService.webViewRef = new java.lang.ref.WeakReference<>(webView);
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
@@ -331,9 +332,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void startPlaybackService() {
+        public void startPlaybackService(String title) {
             try {
                 Intent intent = new Intent(activity, MediaPlaybackService.class);
+                intent.putExtra(MediaPlaybackService.EXTRA_TITLE,
+                        title == null || title.isEmpty() ? "Learning Tube" : title);
                 if (Build.VERSION.SDK_INT >= 26) {
                     activity.startForegroundService(intent);
                 } else {
