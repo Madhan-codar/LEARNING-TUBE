@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d10">
+  <title>Learning Tube</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">LT</span>
+      <div>
+        <h1>Learning Tube</h1>
+        <p id="subtitle" class="subtitle">Only the channels you trust.</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="refreshBtn" class="icon-btn" title="Refresh feeds" aria-label="Refresh feeds">&#8635;</button>
+      <button id="channelsBtn" class="icon-btn" title="Channels &amp; settings" aria-label="Channels and settings">&#9881;</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="mix">Today's Mix</button>
+    <button class="tab" data-tab="latest">Latest</button>
+    <button class="tab" data-tab="saved">Saved</button>
+  </nav>
+
+  <section id="channelsPanel" class="panel hidden">
+    <div class="add-row">
+      <input id="channelInput" placeholder="@handle, channel URL or UC… id" autocomplete="off">
+      <select id="categorySelect">
+        <option value="tech">Tech</option>
+        <option value="money">Money</option>
+        <option value="automation">Automation</option>
+        <option value="ai">AI</option>
+        <option value="other">Other</option>
+      </select>
+      <button id="addChannelBtn" class="primary-btn">Add</button>
+    </div>
+    <p id="addStatus" class="status"></p>
+    <ul id="channelList" class="channel-list"></ul>
+    <div class="settings-row">
+      <label class="setting">
+        <input type="checkbox" id="hideShorts">
+        <span>Hide Shorts</span>
+      </label>
+      <label class="setting">
+        <span>Daily mix size</span>
+        <input type="number" id="dailyCount" min="3" max="30">
+      </label>
+    </div>
+  </section>
+
+  <main>
+    <div id="errorBox" class="error-box hidden"></div>
+    <div id="grid" class="grid"></div>
+    <p id="emptyState" class="empty hidden">Nothing here yet.</p>
+  </main>
+
+  <script src="channels.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

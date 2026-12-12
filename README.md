@@ -76,8 +76,36 @@ Every day the app:
 | `static/` | The dashboard (HTML/CSS/JS) |
 | `data/state.json` | Watched/saved videos and settings (created at runtime) |
 | `data/feed-cache.json` | Cached RSS data, refreshed every 20 minutes (created at runtime) |
+| `mobile/` | Android app (WebView + native RSS bridge, no server) |
+| `apk/LearningTube.apk` | Ready-to-install Android build |
 
 `data/` is gitignored - it is yours, not the repo's.
+
+## Mobile app (APK)
+
+The `mobile/` folder contains an Android app that runs Learning Tube **fully on
+your phone** - no PC server needed. It fetches the feeds itself and keeps your
+channels, watched/saved lists and settings on the device.
+
+**Download:** [`apk/LearningTube.apk`](apk/LearningTube.apk)
+
+**Install:**
+1. Open the APK on your phone (from the repo or send it to yourself).
+2. Allow "Install unknown apps" for the app you downloaded it with
+   (Chrome / Files), when your phone asks.
+3. Install and open it.
+
+The APK is a debug build signed with a debug key - fine for personal use.
+
+**Build it yourself:**
+
+```powershell
+cd mobile
+.\gradlew.bat assembleDebug
+```
+
+The APK appears at `mobile/app/build/outputs/apk/debug/app-debug.apk`.
+Requires the Android SDK (platform 35) and JDK 17+.
 
 ## Deploying (optional)
 

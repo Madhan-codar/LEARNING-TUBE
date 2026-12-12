@@ -2,3 +2,7 @@ data/
 __pycache__/
 *.pyc
 .env
+mobile/local.properties
+mobile/.gradle/
+mobile/build/
+mobile/app/build/
